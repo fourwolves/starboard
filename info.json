@@ -2,17 +2,31 @@
     "author": [
         "TrustyJAID"
     ],
-    "install_msg": "Thanks for checking out my cogs!\nFor issues, bugs, or suggestions contact me in the discord support server here: https://discord.gg/c6HQUb7\nFor more information on my cogs go to my github here: <https://github.com/TrustyJAID/Trusty-cogs>",
-    "name": "Trusty-cogs",
-    "short": "Cogs by TrustyJAID inspired by many.",
-    "description": "A plethora of potentially useful commands and functions for your bot. Create a starboard, trigger automatic responses, or even create your own fun badges.",
+    "description": "Create a starboard channel to save those amazing posts!",
+    "disabled": false,
+    "end_user_data_statement": "This stores message information from Users for the purposes of tracking reactions to the message.",
+    "hidden": false,
+    "install_msg": "Create a starboard!",
+    "max_bot_version": "0.0.0",
+    "min_bot_version": "3.5.0",
+    "min_python_version": [
+        3,
+        8,
+        1
+    ],
+    "name": "Starboard",
+    "permissions": [
+        "embed_links",
+        "attach_files"
+    ],
+    "required_cogs": {},
+    "requirements": [
+        "Pillow"
+    ],
+    "short": "Starboard",
     "tags": [
-        "Fun",
-        "Hockey",
-        "Images",
-        "Badges",
-        "Utility",
-        "Starboard",
-        "Trigger"
-    ]
+        "starboard",
+        "star"
+    ],
+    "type": "COG"
 }
