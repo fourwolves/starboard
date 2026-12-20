@@ -7,19 +7,23 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import functools
 import io
+import json
 import logging
+from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional, Union
 
 import aiohttp
 from aiohttp import web
 import discord
+from discord.ext import commands as dpy_commands
 from PIL import Image
 import pytest
 
-import starboard.events as events_mod
-import starboard.post_builder as post_builder
-from starboard.starboard import Starboard
-from starboard.starboard_entry import FakePayload, StarboardEntry
+import starboard_new
+import starboard_new.events as events_mod
+import starboard_new.post_builder as post_builder
+from starboard_new.starboard import StarboardNew
+from starboard_new.starboard_entry import FakePayload, StarboardEntry
 
 
 def _make_png_bytes(color: tuple[int, int, int, int] = (255, 0, 0, 255)) -> bytes:
@@ -274,7 +278,7 @@ def _make_setup(
     *,
     imgur_client_id: Optional[str] = "test-id",
     starboard_in_thread: bool = False,
-) -> tuple[_FakeBot, _FakeGuild, _FakeChannel, Union[_FakeChannel, _FakeThreadChannel], Starboard, StarboardEntry]:
+) -> tuple[_FakeBot, _FakeGuild, _FakeChannel, Union[_FakeChannel, _FakeThreadChannel], StarboardNew, StarboardEntry]:
     src_channel = _FakeChannel(id=100, name="showcase")
     star_channel: Union[_FakeChannel, _FakeThreadChannel] = (
         _FakeThreadChannel(id=200, name="starboard-thread")
@@ -294,7 +298,7 @@ def _make_setup(
     src_channel.guild = guild
     star_channel.guild = guild
     bot = _FakeBot(guilds_by_id={1: guild}, imgur_client_id=imgur_client_id)
-    cog = Starboard(bot)
+    cog = StarboardNew(bot)
     entry = StarboardEntry(
         name="main",
         guild=guild.id,
@@ -310,7 +314,7 @@ def _make_setup(
 
 async def test_cog_load_and_unload_manage_aiohttp_session_safely() -> None:
     bot = _FakeBot()
-    cog = Starboard(bot)
+    cog = StarboardNew(bot)
 
     assert cog.session is None
     assert cog._imgur_missing_warned is False
@@ -704,3 +708,62 @@ async def test_build_embed_compat_wrapper_returns_embeds_and_closes_files(
     assert len(post.files) == 1
     assert post.files[0].filename == "clip.mp4"
     assert post.files[0].fp.closed is True
+
+
+async def test_starboard_new_coexists_with_legacy_starboard_cog_and_downloader_layout() -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    root_info = json.loads((repo_root / "info.json").read_text(encoding="utf-8"))
+    cog_info = json.loads((repo_root / "starboard_new" / "info.json").read_text(encoding="utf-8"))
+
+    assert root_info.get("type") != "COG"
+    assert cog_info["name"] == "starboard-new"
+    assert cog_info["type"] == "COG"
+    assert "starboard_new".isidentifier()
+
+    class Starboard(dpy_commands.Cog):
+        @dpy_commands.group()
+        async def starboard(self, ctx: dpy_commands.Context) -> None:
+            return None
+
+        @dpy_commands.command()
+        async def star(self, ctx: dpy_commands.Context) -> None:
+            return None
+
+        @dpy_commands.command()
+        async def unstar(self, ctx: dpy_commands.Context) -> None:
+            return None
+
+    dpy_bot = dpy_commands.Bot(command_prefix="!", intents=discord.Intents.none())
+    try:
+        legacy_cog = Starboard()
+        await dpy_bot.add_cog(legacy_cog)
+        await starboard_new.setup(dpy_bot)
+
+        new_cog = dpy_bot.get_cog("starboard-new")
+        assert isinstance(new_cog, StarboardNew)
+        assert new_cog.qualified_name == "starboard-new"
+        assert type(new_cog).__name__ == "StarboardNew"
+        assert new_cog.config._cog_name == "StarboardNew"
+        assert new_cog.config._identifier == 356488796
+        assert dpy_bot.get_cog("Starboard") is legacy_cog
+
+        for cmd_name in (
+            "starboard-new",
+            "starboardnew",
+            "starboard-new create",
+            "starboard-new allowlist add",
+            "star-new",
+            "starnew",
+            "unstar-new",
+            "unstarnew",
+        ):
+            cmd = dpy_bot.get_command(cmd_name)
+            assert cmd is not None, f"Missing command: {cmd_name}"
+            assert cmd.cog is new_cog
+
+        for legacy_cmd_name in ("starboard", "star", "unstar"):
+            legacy_cmd = dpy_bot.get_command(legacy_cmd_name)
+            assert legacy_cmd is not None, f"Missing legacy command: {legacy_cmd_name}"
+            assert legacy_cmd.cog is legacy_cog
+    finally:
+        await dpy_bot.close()

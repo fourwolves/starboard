@@ -14,8 +14,8 @@ from PIL import Image
 import pytest
 from redbot.core import Config
 
-import starboard.post_builder as post_builder
-from starboard.post_builder import (
+import starboard_new.post_builder as post_builder
+from starboard_new.post_builder import (
     IMGUR_CONCURRENCY,
     IMGUR_MAX_BYTES,
     IMGUR_TIMEOUT_SECONDS,

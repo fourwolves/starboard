@@ -68,6 +68,8 @@ class _StubConfig:
         self._guild_defaults: dict[str, object] = {}
         self._global_data: dict[str, object] = {}
         self._guild_data: dict[int, dict[str, object]] = {}
+        self._cog_name: Optional[str] = None
+        self._identifier: Optional[int] = None
 
     @classmethod
     def get_conf(
@@ -76,8 +78,14 @@ class _StubConfig:
         identifier: int,
         force_registration: bool = False,
         custom_group: object = None,
+        cog_name: Optional[str] = None,
     ) -> _StubConfig:
-        return cls()
+        inst = cls()
+        inst._cog_name = cog_name or (
+            type(cog_instance).__name__ if cog_instance is not None else None
+        )
+        inst._identifier = identifier
+        return inst
 
     def register_global(self, **kwargs: object) -> None:
         self._global_defaults.update(kwargs)
@@ -290,19 +298,11 @@ def _install_redbot_stubs() -> None:
 
 
 def _register_starboard_package() -> None:
-    if "starboard" in sys.modules:
-        return
     root = Path(__file__).resolve().parent.parent
-    spec = importlib.util.spec_from_file_location(
-        "starboard",
-        root / "__init__.py",
-        submodule_search_locations=[str(root)],
-    )
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"Unable to register starboard package from {root}")
-    pkg = importlib.util.module_from_spec(spec)
-    sys.modules["starboard"] = pkg
-    spec.loader.exec_module(pkg)
+    root_str = str(root)
+    if root_str not in sys.path:
+        sys.path.insert(0, root_str)
+    importlib.import_module("starboard_new")
 
 
 _install_red_commons_stub()

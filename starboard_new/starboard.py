@@ -23,7 +23,7 @@ TimeConverter = commands.converter.TimedeltaConverter(
 
 
 @cog_i18n(_)
-class Starboard(StarboardEvents, commands.Cog):
+class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
     """
     Create a starboard to *pin* those special comments indefinitely
     """
@@ -33,7 +33,7 @@ class Starboard(StarboardEvents, commands.Cog):
 
     def __init__(self, bot):
         self.bot = bot
-        self.config = Config.get_conf(self, 356488795)
+        self.config = Config.get_conf(self, 356488796, force_registration=True)
         self.config.register_global(purge_time=None)
         self.config.register_guild(starboards={})
         self.starboards: Dict[int, Dict[str, StarboardEntry]] = {}
@@ -86,7 +86,7 @@ class Starboard(StarboardEvents, commands.Cog):
         pre_processed = super().format_help_for_context(ctx)
         return f"{pre_processed}\n\nCog Version: {self.__version__}"
 
-    @commands.group()
+    @commands.group(name="starboard-new", aliases=["starboardnew"])
     @checks.admin_or_permissions(manage_channels=True)
     @commands.guild_only()
     async def starboard(self, ctx: commands.Context) -> None:
@@ -104,7 +104,7 @@ class Starboard(StarboardEvents, commands.Cog):
 
         `<time>` is the number of days or weeks you want to keep starboard messages for.
 
-        e.g. `[p]starboard purge 2 weeks`
+        e.g. `[p]starboard-new purge 2 weeks`
         """
         if time.total_seconds() < 1:
             await self.config.purge_time.clear()
@@ -317,7 +317,7 @@ class Starboard(StarboardEvents, commands.Cog):
                 return
         await ctx.send(_("Deleted starboard {name}").format(name=starboard.name))
 
-    @commands.command()
+    @commands.command(name="star-new", aliases=["starnew"])
     @commands.guild_only()
     async def star(
         self,
@@ -378,7 +378,7 @@ class Starboard(StarboardEvents, commands.Cog):
         )
         await self._update_stars(fake_payload)
 
-    @commands.command()
+    @commands.command(name="unstar-new", aliases=["unstarnew"])
     @commands.guild_only()
     async def unstar(
         self,
@@ -952,3 +952,6 @@ class Starboard(StarboardEvents, commands.Cog):
             threshold=threshold, name=starboard.name
         )
         await ctx.send(msg)
+
+
+Starboard = StarboardNew

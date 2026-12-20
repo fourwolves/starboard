@@ -1,0 +1,32 @@
+{
+    "author": [
+        "TrustyJAID"
+    ],
+    "description": "Create a starboard channel to save those amazing posts! (starboard-new test cog)",
+    "disabled": false,
+    "end_user_data_statement": "This stores message information from Users for the purposes of tracking reactions to the message.",
+    "hidden": false,
+    "install_msg": "Installed starboard-new (`starboard_new`). Load with `[p]load starboard_new` and manage with `[p]starboard-new`.",
+    "max_bot_version": "0.0.0",
+    "min_bot_version": "3.5.0",
+    "min_python_version": [
+        3,
+        8,
+        1
+    ],
+    "name": "starboard-new",
+    "permissions": [
+        "embed_links",
+        "attach_files"
+    ],
+    "required_cogs": {},
+    "requirements": [
+        "Pillow"
+    ],
+    "short": "Starboard (starboard-new)",
+    "tags": [
+        "starboard",
+        "star"
+    ],
+    "type": "COG"
+}

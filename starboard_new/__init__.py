@@ -1,12 +1,12 @@
 import json
 from pathlib import Path
 
-from .starboard import Starboard
+from .starboard import StarboardNew
 
 with open(Path(__file__).parent / "info.json") as fp:
     __red_end_user_data_statement__ = json.load(fp)["end_user_data_statement"]
 
 
 async def setup(bot):
-    cog = Starboard(bot)
+    cog = StarboardNew(bot)
     await bot.add_cog(cog)
