@@ -13,7 +13,7 @@ class StarboardExists(commands.Converter):
     async def convert(self, ctx: commands.Context, argument: str) -> StarboardEntry:
         cog = ctx.cog
         guild = ctx.guild
-        if guild.id not in cog.starboards:
+        if not cog.starboards.get(guild.id):
             raise commands.BadArgument(_("There are no starboards setup on this server!"))
         try:
             starboard = cog.starboards[guild.id][argument.lower()]

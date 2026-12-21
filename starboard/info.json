@@ -2,11 +2,11 @@
     "author": [
         "TrustyJAID"
     ],
-    "description": "Create a starboard channel to save those amazing posts! (starboard-new test cog)",
+    "description": "Create a starboard channel to save those amazing posts!",
     "disabled": false,
     "end_user_data_statement": "This stores message information from Users for the purposes of tracking reactions to the message.",
     "hidden": false,
-    "install_msg": "Installed starboard-new (`starboard_new`). Load with `[p]load starboard_new` and manage with `[p]starboard-new`.",
+    "install_msg": "Create a starboard!",
     "max_bot_version": "0.0.0",
     "min_bot_version": "3.5.0",
     "min_python_version": [
@@ -14,7 +14,7 @@
         8,
         1
     ],
-    "name": "starboard-new",
+    "name": "Starboard",
     "permissions": [
         "embed_links",
         "attach_files"
@@ -23,7 +23,7 @@
     "requirements": [
         "Pillow"
     ],
-    "short": "Starboard (starboard-new)",
+    "short": "Starboard",
     "tags": [
         "starboard",
         "star"

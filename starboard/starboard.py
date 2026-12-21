@@ -23,7 +23,7 @@ TimeConverter = commands.converter.TimedeltaConverter(
 
 
 @cog_i18n(_)
-class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
+class Starboard(StarboardEvents, commands.Cog):
     """
     Create a starboard to *pin* those special comments indefinitely
     """
@@ -33,7 +33,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
 
     def __init__(self, bot):
         self.bot = bot
-        self.config = Config.get_conf(self, 356488796, force_registration=True)
+        self.config = Config.get_conf(self, 356488795, force_registration=True)
         self.config.register_global(purge_time=None)
         self.config.register_guild(starboards={})
         self.starboards: Dict[int, Dict[str, StarboardEntry]] = {}
@@ -86,7 +86,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
         pre_processed = super().format_help_for_context(ctx)
         return f"{pre_processed}\n\nCog Version: {self.__version__}"
 
-    @commands.group(name="starboard-new", aliases=["starboardnew"])
+    @commands.group()
     @checks.admin_or_permissions(manage_channels=True)
     @commands.guild_only()
     async def starboard(self, ctx: commands.Context) -> None:
@@ -104,7 +104,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
 
         `<time>` is the number of days or weeks you want to keep starboard messages for.
 
-        e.g. `[p]starboard-new purge 2 weeks`
+        e.g. `[p]starboard purge 2 weeks`
         """
         if time.total_seconds() < 1:
             await self.config.purge_time.clear()
@@ -155,7 +155,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
             imgur_status=imgur_status,
         )
         if starboard.blacklist:
-            channels = [guild.get_channel(c) for c in starboard.blacklist]
+            channels = [guild.get_channel_or_thread(c) for c in starboard.blacklist]
             roles = [guild.get_role(r) for r in starboard.blacklist]
             chans = humanize_list([c.mention for c in channels if c is not None])
             roles_str = humanize_list([r.mention for r in roles if r is not None])
@@ -164,7 +164,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
             if roles_str:
                 msg += _("Blocked roles: {roles}\n").format(roles=roles_str)
         if starboard.whitelist:
-            channels = [guild.get_channel(c) for c in starboard.whitelist]
+            channels = [guild.get_channel_or_thread(c) for c in starboard.whitelist]
             roles = [guild.get_role(r) for r in starboard.whitelist]
             chans = humanize_list([c.mention for c in channels if c is not None])
             roles_str = humanize_list([r.mention for r in roles if r is not None])
@@ -176,7 +176,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
         embed.description = ""
         for page in pagify(msg, page_length=1024):
             if count <= 1:
-                embed.description += msg
+                embed.description += page
             else:
                 embed.add_field(name=_("Starboard info continued"), value=page)
             count += 1
@@ -190,7 +190,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
         """
         guild = ctx.guild
         await ctx.typing()
-        if guild.id in self.starboards:
+        if self.starboards.get(guild.id):
             pages = [
                 {"embed": await self.format_starboard(ctx, starboard)}
                 for starboard in self.starboards[guild.id].values()
@@ -204,7 +204,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
         self,
         ctx: commands.Context,
         name: str,
-        channel: Optional[discord.TextChannel] = None,
+        channel: Optional[Union[discord.TextChannel, discord.Thread]] = None,
         emoji: RealEmoji = "⭐",
     ) -> None:
         """
@@ -218,17 +218,23 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
         name = name.lower()
         if channel is None:
             channel = ctx.message.channel
-        if type(emoji) == discord.Emoji:
+        if isinstance(emoji, discord.Emoji):
             if emoji not in guild.emojis:
                 await ctx.send(_("That emoji is not on this guild!"))
                 return
-        if not channel.permissions_for(guild.me).send_messages:
+        perms = channel.permissions_for(guild.me)
+        can_send = (
+            perms.send_messages_in_threads
+            if isinstance(channel, discord.Thread)
+            else perms.send_messages
+        )
+        if not can_send:
             send_perms = _("I don't have permission to post in ")
 
             await ctx.send(send_perms + channel.mention)
             return
 
-        if not channel.permissions_for(guild.me).embed_links:
+        if not perms.embed_links:
             embed_perms = _("I don't have permission to embed links in ")
             await ctx.send(embed_perms + channel.mention)
             return
@@ -252,27 +258,27 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
         Cleanup stored deleted channels or roles in the blocklist/allowlist
         """
         guild = ctx.guild
-        if guild.id not in self.starboards:
+        if not self.starboards.get(guild.id):
             await ctx.send(_("There are no Starboards setup on this server."))
             return
         channels = 0
         boards = 0
-        for name, starboard in self.starboards[guild.id].items():
-            channel = guild.get_channel(starboard.channel)
+        for name, starboard in list(self.starboards[guild.id].items()):
+            channel = guild.get_channel_or_thread(starboard.channel)
             if channel is None:
                 del self.starboards[guild.id][name]
                 boards += 1
                 continue
             if starboard.blacklist:
-                for c in starboard.blacklist:
-                    channel = guild.get_channel(c)
+                for c in list(starboard.blacklist):
+                    channel = guild.get_channel_or_thread(c)
                     role = guild.get_role(c)
                     if channel is None and role is None:
                         self.starboards[guild.id][name].blacklist.remove(c)
                         channels += 1
             if starboard.whitelist:
-                for c in starboard.whitelist:
-                    channel = guild.get_channel(c)
+                for c in list(starboard.whitelist):
+                    channel = guild.get_channel_or_thread(c)
                     role = guild.get_role(c)
                     if channel is None and role is None:
                         self.starboards[guild.id][name].whitelist.remove(c)
@@ -285,7 +291,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
 
     @starboard.command(name="remove", aliases=["delete", "del"])
     async def remove_starboard(
-        self, ctx: commands.Context, starboard: Optional[StarboardExists]
+        self, ctx: commands.Context, starboard: Optional[StarboardExists] = None
     ) -> None:
         """
         Remove a starboard from the server
@@ -294,7 +300,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
         """
         guild = ctx.guild
         if not starboard:
-            if guild.id not in self.starboards:
+            if not self.starboards.get(guild.id):
                 await ctx.send(_("There are no starboards setup on this server!"))
                 return
             if len(self.starboards[guild.id]) > 1:
@@ -317,7 +323,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
                 return
         await ctx.send(_("Deleted starboard {name}").format(name=starboard.name))
 
-    @commands.command(name="star-new", aliases=["starnew"])
+    @commands.command()
     @commands.guild_only()
     async def star(
         self,
@@ -334,7 +340,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
         """
         guild = ctx.guild
         if not starboard:
-            if guild.id not in self.starboards:
+            if not self.starboards.get(guild.id):
                 await ctx.send(_("There are no starboards setup on this server!"))
                 return
             if len(self.starboards[guild.id]) > 1:
@@ -378,7 +384,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
         )
         await self._update_stars(fake_payload)
 
-    @commands.command(name="unstar-new", aliases=["unstarnew"])
+    @commands.command()
     @commands.guild_only()
     async def unstar(
         self,
@@ -395,7 +401,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
         """
         guild = ctx.guild
         if not starboard:
-            if guild.id not in self.starboards:
+            if not self.starboards.get(guild.id):
                 await ctx.send(_("There are no starboards setup on this server!"))
                 return
             if len(self.starboards[guild.id]) > 1:
@@ -471,7 +477,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
         """
         guild = ctx.guild
         if not starboard:
-            if guild.id not in self.starboards:
+            if not self.starboards.get(guild.id):
                 await ctx.send(_("There are no starboards setup on this server!"))
                 return
             if len(self.starboards[guild.id]) > 1:
@@ -517,7 +523,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
         """
         guild = ctx.guild
         if not starboard:
-            if guild.id not in self.starboards:
+            if not self.starboards.get(guild.id):
                 await ctx.send(_("There are no starboards setup on this server!"))
                 return
             if len(self.starboards[guild.id]) > 1:
@@ -547,7 +553,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
     async def inherit(
         self,
         ctx: commands.Context,
-        starboard: Optional[StarboardExists],
+        starboard: Optional[StarboardExists] = None,
     ) -> None:
         """
         Set whether to inherit the parent channels blocklist/allowlist settings.
@@ -560,7 +566,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
         """
         guild = ctx.guild
         if not starboard:
-            if guild.id not in self.starboards:
+            if not self.starboards.get(guild.id):
                 await ctx.send(_("There are no starboards setup on this server!"))
                 return
             if len(self.starboards[guild.id]) > 1:
@@ -606,7 +612,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
         """
         guild = ctx.guild
         if not starboard:
-            if guild.id not in self.starboards:
+            if not self.starboards.get(guild.id):
                 await ctx.send(_("There are no starboards setup on this server!"))
                 return
             if len(self.starboards[guild.id]) > 1:
@@ -633,8 +639,18 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
             )
             await ctx.send(msg, allowed_mentions=discord.AllowedMentions(roles=False))
             if isinstance(channel_or_role, discord.TextChannel):
-                star_channel = ctx.guild.get_channel(starboard.channel)
-                if channel_or_role.is_nsfw() and not star_channel.is_nsfw():
+                star_channel = ctx.guild.get_channel_or_thread(starboard.channel)
+                star_channel_nsfw = (
+                    star_channel.is_nsfw()
+                    if star_channel is not None and hasattr(star_channel, "is_nsfw")
+                    else (
+                        star_channel.parent.is_nsfw()
+                        if isinstance(star_channel, discord.Thread)
+                        and star_channel.parent is not None
+                        else False
+                    )
+                )
+                if star_channel is not None and channel_or_role.is_nsfw() and not star_channel_nsfw:
                     await ctx.send(
                         _(
                             "The channel you have provided is designated "
@@ -666,7 +682,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
         """
         guild = ctx.guild
         if not starboard:
-            if guild.id not in self.starboards:
+            if not self.starboards.get(guild.id):
                 await ctx.send(_("There are no starboards setup on this server!"))
                 return
             if len(self.starboards[guild.id]) > 1:
@@ -697,7 +713,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
         self,
         ctx: commands.Context,
         starboard: Optional[StarboardExists],
-        channel: discord.TextChannel,
+        channel: Union[discord.TextChannel, discord.Thread],
     ) -> None:
         """
         Change the channel that the starboard gets posted to
@@ -707,7 +723,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
         """
         guild = ctx.guild
         if not starboard:
-            if guild.id not in self.starboards:
+            if not self.starboards.get(guild.id):
                 await ctx.send(_("There are no starboards setup on this server!"))
                 return
             if len(self.starboards[guild.id]) > 1:
@@ -719,12 +735,18 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
                 )
                 return
             starboard = list(self.starboards[guild.id].values())[0]
-        if not channel.permissions_for(guild.me).send_messages:
+        perms = channel.permissions_for(guild.me)
+        can_send = (
+            perms.send_messages_in_threads
+            if isinstance(channel, discord.Thread)
+            else perms.send_messages
+        )
+        if not can_send:
             send_perms = _("I don't have permission to post in ")
             await ctx.send(send_perms + channel.mention)
             return
 
-        if not channel.permissions_for(guild.me).embed_links:
+        if not perms.embed_links:
             embed_perms = _("I don't have permission to embed links in ")
             await ctx.send(embed_perms + channel.mention)
             return
@@ -743,7 +765,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
 
     @starboard.command(name="toggle")
     async def toggle_starboard(
-        self, ctx: commands.Context, starboard: Optional[StarboardExists]
+        self, ctx: commands.Context, starboard: Optional[StarboardExists] = None
     ) -> None:
         """
         Toggle a starboard on/off
@@ -752,7 +774,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
         """
         guild = ctx.guild
         if not starboard:
-            if guild.id not in self.starboards:
+            if not self.starboards.get(guild.id):
                 await ctx.send(_("There are no starboards setup on this server!"))
                 return
             if len(self.starboards[guild.id]) > 1:
@@ -774,7 +796,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
 
     @starboard.command(name="selfstar")
     async def toggle_selfstar(
-        self, ctx: commands.Context, starboard: Optional[StarboardExists]
+        self, ctx: commands.Context, starboard: Optional[StarboardExists] = None
     ) -> None:
         """
         Toggle whether or not a user can star their own post
@@ -783,7 +805,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
         """
         guild = ctx.guild
         if not starboard:
-            if guild.id not in self.starboards:
+            if not self.starboards.get(guild.id):
                 await ctx.send(_("There are no starboards setup on this server!"))
                 return
             if len(self.starboards[guild.id]) > 1:
@@ -805,7 +827,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
 
     @starboard.command(name="autostar")
     async def toggle_autostar(
-        self, ctx: commands.Context, starboard: Optional[StarboardExists]
+        self, ctx: commands.Context, starboard: Optional[StarboardExists] = None
     ) -> None:
         """
         Toggle whether or not the bot will add the emoji automatically to the starboard message.
@@ -814,7 +836,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
         """
         guild = ctx.guild
         if not starboard:
-            if guild.id not in self.starboards:
+            if not self.starboards.get(guild.id):
                 await ctx.send(_("There are no starboards setup on this server!"))
                 return
             if len(self.starboards[guild.id]) > 1:
@@ -853,7 +875,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
         """
         guild = ctx.guild
         if not starboard:
-            if guild.id not in self.starboards:
+            if not self.starboards.get(guild.id):
                 await ctx.send(_("There are no starboards setup on this server!"))
                 return
             if len(self.starboards[guild.id]) > 1:
@@ -871,7 +893,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
                 await ctx.send(_("The provided colour option is not valid."))
                 return
             else:
-                starboard.colour = colour
+                self.starboards[ctx.guild.id][starboard.name].colour = colour
         else:
             self.starboards[ctx.guild.id][starboard.name].colour = colour.value
         await self._save_starboards(guild)
@@ -895,7 +917,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
         """
         guild = ctx.guild
         if not starboard:
-            if guild.id not in self.starboards:
+            if not self.starboards.get(guild.id):
                 await ctx.send(_("There are no starboards setup on this server!"))
                 return
             if len(self.starboards[guild.id]) > 1:
@@ -907,11 +929,13 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
                 )
                 return
             starboard = list(self.starboards[guild.id].values())[0]
-        if type(emoji) == discord.Emoji:
+        if isinstance(emoji, discord.Emoji):
             if emoji not in guild.emojis:
                 await ctx.send(_("That emoji is not on this guild!"))
                 return
-        self.starboards[ctx.guild.id][starboard.name].emoji = str(emoji)
+        self.starboards[ctx.guild.id][starboard.name].emoji = discord.PartialEmoji.from_str(
+            str(emoji)
+        )
         await self._save_starboards(guild)
         msg = _("{emoji} set for starboard {name}").format(emoji=emoji, name=starboard.name)
         await ctx.send(msg)
@@ -932,7 +956,7 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
         """
         guild = ctx.guild
         if not starboard:
-            if guild.id not in self.starboards:
+            if not self.starboards.get(guild.id):
                 await ctx.send(_("There are no starboards setup on this server!"))
                 return
             if len(self.starboards[guild.id]) > 1:
@@ -952,6 +976,3 @@ class StarboardNew(StarboardEvents, commands.Cog, name="starboard-new"):
             threshold=threshold, name=starboard.name
         )
         await ctx.send(msg)
-
-
-Starboard = StarboardNew

@@ -3,7 +3,7 @@
         "TrustyJAID",
         "fourwolves"
     ],
-    "description": "Custom Starboard cog repository (starboard-new) with Imgur image hosting and full message content support.",
-    "install_msg": "Repository added. Install with `[p]cog install <repo> starboard_new` and load with `[p]load starboard_new`.",
-    "short": "Starboard (starboard-new)"
+    "description": "Custom Starboard cog repository with Imgur image hosting and full message content support.",
+    "install_msg": "Repository added. Install with `[p]cog install <repo> starboard` and load with `[p]load starboard`.",
+    "short": "Starboard"
 }

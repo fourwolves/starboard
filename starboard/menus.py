@@ -30,7 +30,7 @@ class StarboardPages(menus.ListPageSource):
             colour=await menu.ctx.bot.get_embed_colour(menu.ctx.channel)
         )
         embed.title = _("Starboard settings for {guild}").format(guild=guild.name)
-        channel = guild.get_channel(starboard.channel)
+        channel = guild.get_channel_or_thread(starboard.channel)
         s_channel = channel.mention if channel else "deleted_channel"
         msg = _(
             "Name: **{name}**\nEnabled: **{enabled}**\nEmoji: {emoji}\n"
@@ -48,7 +48,7 @@ class StarboardPages(menus.ListPageSource):
             selfstar=starboard.selfstar,
         )
         if starboard.blacklist:
-            channels = [guild.get_channel(c) for c in starboard.blacklist]
+            channels = [guild.get_channel_or_thread(c) for c in starboard.blacklist]
             roles = [guild.get_role(r) for r in starboard.blacklist]
             chans = humanize_list([c.mention for c in channels if c is not None])
             roles_str = humanize_list([r.mention for r in roles if r is not None])
@@ -57,7 +57,7 @@ class StarboardPages(menus.ListPageSource):
             if roles_str:
                 msg += _("Blocked roles: {roles}\n").format(roles=roles_str)
         if starboard.whitelist:
-            channels = [guild.get_channel(c) for c in starboard.whitelist]
+            channels = [guild.get_channel_or_thread(c) for c in starboard.whitelist]
             roles = [guild.get_role(r) for r in starboard.whitelist]
             chans = humanize_list([c.mention for c in channels if c is not None])
             roles_str = humanize_list([r.mention for r in roles if r is not None])
@@ -69,7 +69,7 @@ class StarboardPages(menus.ListPageSource):
         embed.description = ""
         for page in pagify(msg, page_length=1024):
             if count <= 1:
-                embed.description += msg
+                embed.description += page
             else:
                 embed.add_field(name=_("Starboard info continued"), value=page)
             count += 1

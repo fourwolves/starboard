@@ -16,14 +16,14 @@ import discord
 from PIL import Image
 import pytest
 
-import starboard_new.post_builder as post_builder
-from starboard_new.post_builder import (
+import starboard.post_builder as post_builder
+from starboard.post_builder import (
     IMGUR_CONCURRENCY,
     IMGUR_MAX_BYTES,
     StarboardPost,
     build_starboard_post,
 )
-from starboard_new.starboard_entry import StarboardEntry
+from starboard.starboard_entry import StarboardEntry
 
 
 def _make_png_bytes(color: tuple[int, int, int, int] = (255, 0, 0, 255)) -> bytes:

@@ -302,7 +302,7 @@ def _register_starboard_package() -> None:
     root_str = str(root)
     if root_str not in sys.path:
         sys.path.insert(0, root_str)
-    importlib.import_module("starboard_new")
+    importlib.import_module("starboard")
 
 
 _install_red_commons_stub()

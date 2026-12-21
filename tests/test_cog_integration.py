@@ -10,7 +10,7 @@ import io
 import json
 import logging
 from pathlib import Path
-from typing import Any, AsyncIterator, Awaitable, Callable, Optional, Union
+from typing import Any, AsyncIterator, Awaitable, Callable, Optional, Union, get_args
 
 import aiohttp
 from aiohttp import web
@@ -19,11 +19,13 @@ from discord.ext import commands as dpy_commands
 from PIL import Image
 import pytest
 
-import starboard_new
-import starboard_new.events as events_mod
-import starboard_new.post_builder as post_builder
-from starboard_new.starboard import StarboardNew
-from starboard_new.starboard_entry import FakePayload, StarboardEntry
+import starboard
+from starboard.converters import StarboardExists
+import starboard.events as events_mod
+import starboard.post_builder as post_builder
+import starboard.starboard as starboard_mod
+from starboard.starboard import Starboard
+from starboard.starboard_entry import FakePayload, StarboardEntry
 
 
 def _make_png_bytes(color: tuple[int, int, int, int] = (255, 0, 0, 255)) -> bytes:
@@ -69,6 +71,10 @@ class _RecordedSend:
 
 
 class _FakeChannelMixin:
+    @property
+    def mention(self) -> str:
+        return f"<#{self.id}>"
+
     def is_nsfw(self) -> bool:
         return self.nsfw
 
@@ -126,9 +132,32 @@ class _FakeChannel(_FakeChannelMixin):
     send_error: Optional[Exception] = None
     _next_sent_id: int = 9000
 
-    @property
-    def mention(self) -> str:
-        return f"<#{self.id}>"
+
+class _FakeTextChannel(_FakeChannelMixin, discord.TextChannel):
+    def __init__(
+        self,
+        *,
+        id: int = 100,
+        name: str = "general",
+        guild: Optional[_FakeGuild] = None,
+        send_messages: bool = True,
+        send_messages_in_threads: bool = True,
+        embed_links: bool = True,
+        attach_files: bool = True,
+        nsfw: bool = False,
+    ) -> None:
+        self.id = id
+        self.name = name
+        self.guild = guild
+        self.send_messages = send_messages
+        self.send_messages_in_threads = send_messages_in_threads
+        self.embed_links = embed_links
+        self.attach_files = attach_files
+        self.nsfw = nsfw
+        self.messages_by_id: dict[int, _FakeMessage] = {}
+        self.sent_calls: list[_RecordedSend] = []
+        self.send_error: Optional[Exception] = None
+        self._next_sent_id: int = 9000
 
 
 class _FakeThreadChannel(_FakeChannelMixin, discord.Thread):
@@ -166,6 +195,16 @@ class _FakeState:
         return self.cached_messages.get(message_id)
 
 
+@dataclass(frozen=True)
+class _FakeRole:
+    id: int
+    name: str = "Role"
+
+    @property
+    def mention(self) -> str:
+        return f"<@&{self.id}>"
+
+
 @dataclass  # noqa: MUTABLE_OK — mutable guild double distinguishes text channels from threads
 class _FakeGuild:
     id: int = 1
@@ -173,22 +212,25 @@ class _FakeGuild:
     owner_id: int = 10
     me: _FakeAuthor = field(default_factory=lambda: _FakeAuthor(id=999, display_name="Bot"))
     filesize_limit: int = 25 * 1024 * 1024
-    text_channels: dict[int, _FakeChannel] = field(default_factory=dict)
+    text_channels: dict[int, Union[_FakeChannel, _FakeTextChannel]] = field(default_factory=dict)
     threads: dict[int, Union[_FakeChannel, _FakeThreadChannel]] = field(default_factory=dict)
     members: dict[int, _FakeAuthor] = field(default_factory=dict)
+    roles: dict[int, _FakeRole] = field(default_factory=dict)
     _state: _FakeState = field(default_factory=_FakeState)
 
-    def get_channel(self, channel_id: int) -> Optional[_FakeChannel]:
+    def get_channel(self, channel_id: int) -> Optional[Union[_FakeChannel, _FakeTextChannel]]:
         return self.text_channels.get(channel_id)
 
-    def get_channel_or_thread(self, channel_id: int) -> Optional[_FakeChannel]:
+    def get_channel_or_thread(
+        self, channel_id: int
+    ) -> Optional[Union[_FakeChannel, _FakeTextChannel, _FakeThreadChannel]]:
         return self.text_channels.get(channel_id) or self.threads.get(channel_id)
 
     def get_member(self, user_id: int) -> Optional[_FakeAuthor]:
         return self.members.get(user_id)
 
-    def get_role(self, role_id: int) -> None:
-        return None
+    def get_role(self, role_id: int) -> Optional[_FakeRole]:
+        return self.roles.get(role_id)
 
 
 @dataclass  # noqa: MUTABLE_OK — mutable attachment double counts reads
@@ -212,8 +254,11 @@ class _FakeAttachment:
 @dataclass  # noqa: MUTABLE_OK — mutable message test double
 class _FakeMessage:
     id: int = 500
-    channel: _FakeChannel = field(default_factory=_FakeChannel)
+    channel: Union[_FakeChannel, _FakeTextChannel, _FakeThreadChannel] = field(
+        default_factory=_FakeChannel
+    )
     author: _FakeAuthor = field(default_factory=_FakeAuthor)
+    guild: Optional[_FakeGuild] = None
     system_content: str = ""
     created_at: datetime = field(default_factory=lambda: datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc))
     jump_url: str = "https://discord.com/channels/1/100/500"
@@ -249,11 +294,45 @@ class _FakeBot:
         return False
 
 
-@dataclass(frozen=True)
+class _FakeTyping:
+    def __await__(self):
+        async def _noop() -> None:
+            return None
+
+        return _noop().__await__()
+
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, *_: object) -> None:
+        return None
+
+
+@dataclass  # noqa: MUTABLE_OK — mutable context double records command replies
 class _FakeContext:
     bot: _FakeBot
     guild: _FakeGuild
-    channel: _FakeChannel
+    channel: Union[_FakeChannel, _FakeTextChannel, _FakeThreadChannel]
+    author: _FakeAuthor = field(default_factory=_FakeAuthor)
+    cog: Optional[Any] = None
+    message: Optional[_FakeMessage] = None
+    sent_messages: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if self.message is None:
+            self.message = _FakeMessage(
+                id=1,
+                channel=self.channel,
+                author=self.author,
+                guild=self.guild,
+            )
+
+    def typing(self) -> _FakeTyping:
+        return _FakeTyping()
+
+    async def send(self, content: Optional[str] = None, **_: Any) -> _FakeSentMessage:
+        self.sent_messages.append(content or "")
+        return _FakeSentMessage(id=9999)
 
 
 @asynccontextmanager
@@ -278,7 +357,7 @@ def _make_setup(
     *,
     imgur_client_id: Optional[str] = "test-id",
     starboard_in_thread: bool = False,
-) -> tuple[_FakeBot, _FakeGuild, _FakeChannel, Union[_FakeChannel, _FakeThreadChannel], StarboardNew, StarboardEntry]:
+) -> tuple[_FakeBot, _FakeGuild, _FakeChannel, Union[_FakeChannel, _FakeThreadChannel], Starboard, StarboardEntry]:
     src_channel = _FakeChannel(id=100, name="showcase")
     star_channel: Union[_FakeChannel, _FakeThreadChannel] = (
         _FakeThreadChannel(id=200, name="starboard-thread")
@@ -298,7 +377,7 @@ def _make_setup(
     src_channel.guild = guild
     star_channel.guild = guild
     bot = _FakeBot(guilds_by_id={1: guild}, imgur_client_id=imgur_client_id)
-    cog = StarboardNew(bot)
+    cog = Starboard(bot)
     entry = StarboardEntry(
         name="main",
         guild=guild.id,
@@ -314,7 +393,7 @@ def _make_setup(
 
 async def test_cog_load_and_unload_manage_aiohttp_session_safely() -> None:
     bot = _FakeBot()
-    cog = StarboardNew(bot)
+    cog = Starboard(bot)
 
     assert cog.session is None
     assert cog._imgur_missing_warned is False
@@ -710,60 +789,297 @@ async def test_build_embed_compat_wrapper_returns_embeds_and_closes_files(
     assert post.files[0].fp.closed is True
 
 
-async def test_starboard_new_coexists_with_legacy_starboard_cog_and_downloader_layout() -> None:
+async def test_starboard_downloader_layout_and_cog_registration() -> None:
     repo_root = Path(__file__).resolve().parent.parent
     root_info = json.loads((repo_root / "info.json").read_text(encoding="utf-8"))
-    cog_info = json.loads((repo_root / "starboard_new" / "info.json").read_text(encoding="utf-8"))
+    cog_info = json.loads((repo_root / "starboard" / "info.json").read_text(encoding="utf-8"))
 
     assert root_info.get("type") != "COG"
-    assert cog_info["name"] == "starboard-new"
+    assert cog_info["name"] == "Starboard"
     assert cog_info["type"] == "COG"
-    assert "starboard_new".isidentifier()
-
-    class Starboard(dpy_commands.Cog):
-        @dpy_commands.group()
-        async def starboard(self, ctx: dpy_commands.Context) -> None:
-            return None
-
-        @dpy_commands.command()
-        async def star(self, ctx: dpy_commands.Context) -> None:
-            return None
-
-        @dpy_commands.command()
-        async def unstar(self, ctx: dpy_commands.Context) -> None:
-            return None
 
     dpy_bot = dpy_commands.Bot(command_prefix="!", intents=discord.Intents.none())
     try:
-        legacy_cog = Starboard()
-        await dpy_bot.add_cog(legacy_cog)
-        await starboard_new.setup(dpy_bot)
+        await starboard.setup(dpy_bot)
 
-        new_cog = dpy_bot.get_cog("starboard-new")
-        assert isinstance(new_cog, StarboardNew)
-        assert new_cog.qualified_name == "starboard-new"
-        assert type(new_cog).__name__ == "StarboardNew"
-        assert new_cog.config._cog_name == "StarboardNew"
-        assert new_cog.config._identifier == 356488796
-        assert dpy_bot.get_cog("Starboard") is legacy_cog
+        cog = dpy_bot.get_cog("Starboard")
+        assert isinstance(cog, Starboard)
+        assert cog.qualified_name == "Starboard"
+        assert cog.config._cog_name == "Starboard"
+        assert cog.config._identifier == 356488795
 
-        for cmd_name in (
+        expected_commands = (
+            "starboard",
+            "starboard purge",
+            "starboard info",
+            "starboard list",
+            "starboard create",
+            "starboard add",
+            "starboard cleanup",
+            "starboard remove",
+            "starboard delete",
+            "starboard del",
+            "starboard allowlist add",
+            "starboard allowlist remove",
+            "starboard whitelist add",
+            "starboard blocklist add",
+            "starboard blocklist remove",
+            "starboard blacklist add",
+            "starboard inherit",
+            "starboard channel",
+            "starboard toggle",
+            "starboard selfstar",
+            "starboard autostar",
+            "starboard colour",
+            "starboard color",
+            "starboard emoji",
+            "starboard threshold",
+            "star",
+            "unstar",
+        )
+        for cmd_name in expected_commands:
+            cmd = dpy_bot.get_command(cmd_name)
+            assert cmd is not None, f"Missing command: {cmd_name}"
+            assert cmd.cog is cog
+
+        for removed_name in (
             "starboard-new",
             "starboardnew",
-            "starboard-new create",
-            "starboard-new allowlist add",
             "star-new",
             "starnew",
             "unstar-new",
             "unstarnew",
         ):
-            cmd = dpy_bot.get_command(cmd_name)
-            assert cmd is not None, f"Missing command: {cmd_name}"
-            assert cmd.cog is new_cog
-
-        for legacy_cmd_name in ("starboard", "star", "unstar"):
-            legacy_cmd = dpy_bot.get_command(legacy_cmd_name)
-            assert legacy_cmd is not None, f"Missing legacy command: {legacy_cmd_name}"
-            assert legacy_cmd.cog is legacy_cog
+            assert dpy_bot.get_command(removed_name) is None, (
+                f"Unexpected legacy-new command: {removed_name}"
+            )
     finally:
         await dpy_bot.close()
+
+
+async def test_empty_guild_starboards_dict_handled_gracefully_across_commands(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bot, guild, src_channel, star_channel, cog, _entry = _make_setup(imgur_client_id=None)
+    cog.starboards[guild.id] = {}
+    ctx = _FakeContext(bot=bot, guild=guild, channel=src_channel, cog=cog)
+    target_msg = _FakeMessage(id=500, channel=src_channel, guild=guild)
+
+    menu_calls: list[list[object]] = []
+
+    class _SpySimpleMenu:
+        def __init__(self, pages: list[object], **kwargs: object) -> None:
+            menu_calls.append(list(pages))
+
+        async def start(self, menu_ctx: object) -> None:
+            raise AssertionError("SimpleMenu.start should not be called when guild has no starboards")
+
+    monkeypatch.setattr(starboard_mod, "SimpleMenu", _SpySimpleMenu)
+
+    with pytest.raises(dpy_commands.BadArgument, match="(?i)no starboards"):
+        await StarboardExists().convert(ctx, "main")
+
+    await cog.starboard_info.callback(cog, ctx)
+    assert menu_calls == []
+    assert "no starboards" in ctx.sent_messages[-1].lower()
+
+    await cog.cleanup.callback(cog, ctx)
+    assert "no starboards" in ctx.sent_messages[-1].lower()
+
+    await cog.remove_starboard.callback(cog, ctx, None)
+    assert "no starboards" in ctx.sent_messages[-1].lower()
+
+    await cog.toggle_starboard.callback(cog, ctx, None)
+    assert "no starboards" in ctx.sent_messages[-1].lower()
+
+    await cog.star.callback(cog, ctx, None, target_msg)
+    assert "no starboards" in ctx.sent_messages[-1].lower()
+    assert star_channel.sent_calls == []
+
+    await cog.unstar.callback(cog, ctx, None, target_msg)
+    assert "no starboards" in ctx.sent_messages[-1].lower()
+    assert star_channel.sent_calls == []
+
+    await cog.set_emoji.callback(cog, ctx, None, "🌟")
+    assert "no starboards" in ctx.sent_messages[-1].lower()
+
+    await cog.set_threshold.callback(cog, ctx, None, 3)
+    assert "no starboards" in ctx.sent_messages[-1].lower()
+
+
+async def test_set_emoji_stores_partial_emoji_and_matches_reaction_events() -> None:
+    bot, guild, src_channel, star_channel, cog, entry = _make_setup(imgur_client_id=None)
+    ctx = _FakeContext(bot=bot, guild=guild, channel=src_channel, cog=cog)
+    src_channel.messages_by_id[501] = _FakeMessage(
+        id=501,
+        channel=src_channel,
+        guild=guild,
+        author=_FakeAuthor(id=42, display_name="Alice", name="alice"),
+        system_content="React after emoji change",
+        jump_url="https://discord.com/channels/1/100/501",
+    )
+    src_channel.messages_by_id[502] = _FakeMessage(
+        id=502,
+        channel=src_channel,
+        guild=guild,
+        author=_FakeAuthor(id=42, display_name="Alice", name="alice"),
+        system_content="React after custom emoji change",
+        jump_url="https://discord.com/channels/1/100/502",
+    )
+
+    await cog.cog_load()
+    try:
+        await cog.set_emoji.callback(cog, ctx, entry, "🌟")
+        assert isinstance(entry.emoji, discord.PartialEmoji)
+        assert entry.emoji == discord.PartialEmoji.from_str("🌟")
+
+        await cog._update_stars(
+            FakePayload(
+                guild_id=guild.id,
+                channel_id=src_channel.id,
+                message_id=501,
+                user_id=99,
+                emoji=discord.PartialEmoji.from_str("🌟"),
+                event_type="REACTION_ADD",
+            )
+        )
+        assert len(star_channel.sent_calls) == 1
+        assert "🌟" in (star_channel.sent_calls[0].content or "")
+
+        custom_str = "<:customstar:123456789>"
+        await cog.set_emoji.callback(cog, ctx, entry, custom_str)
+        assert isinstance(entry.emoji, discord.PartialEmoji)
+        assert entry.emoji == discord.PartialEmoji.from_str(custom_str)
+
+        await cog._update_stars(
+            FakePayload(
+                guild_id=guild.id,
+                channel_id=src_channel.id,
+                message_id=502,
+                user_id=99,
+                emoji=discord.PartialEmoji.from_str(custom_str),
+                event_type="REACTION_ADD",
+            )
+        )
+        assert len(star_channel.sent_calls) == 2
+        assert custom_str in (star_channel.sent_calls[1].content or "")
+    finally:
+        await cog.cog_unload()
+
+
+async def test_cleanup_removes_deleted_boards_and_stale_lists_preserving_threads() -> None:
+    bot, guild, src_channel, star_channel, cog, _entry = _make_setup(imgur_client_id=None)
+    star_thread = _FakeThreadChannel(id=300, name="starboard-thread", guild=guild)
+    blocked_thread = _FakeThreadChannel(id=301, name="blocked-thread", guild=guild)
+    allowed_thread = _FakeThreadChannel(id=302, name="allowed-thread", guild=guild)
+    vip_role = _FakeRole(id=401, name="VIP")
+
+    guild.threads[300] = star_thread
+    guild.threads[301] = blocked_thread
+    guild.threads[302] = allowed_thread
+    guild.roles[401] = vip_role
+
+    cog.starboards[guild.id] = {
+        "deleted_one": StarboardEntry(name="deleted_one", guild=guild.id, channel=9991),
+        "deleted_two": StarboardEntry(name="deleted_two", guild=guild.id, channel=9992),
+        "thread_board": StarboardEntry(
+            name="thread_board",
+            guild=guild.id,
+            channel=star_thread.id,
+            blacklist=[9001, 9002, blocked_thread.id, 9003, 9004, vip_role.id],
+            whitelist=[9101, 9102, src_channel.id, allowed_thread.id, 9103, 9104],
+        ),
+        "text_board": StarboardEntry(name="text_board", guild=guild.id, channel=star_channel.id),
+    }
+    await cog._save_starboards(guild)
+
+    ctx = _FakeContext(bot=bot, guild=guild, channel=src_channel, cog=cog)
+    await cog.cleanup.callback(cog, ctx)
+
+    assert set(cog.starboards[guild.id].keys()) == {"thread_board", "text_board"}
+    thread_board = cog.starboards[guild.id]["thread_board"]
+    assert thread_board.blacklist == [blocked_thread.id, vip_role.id]
+    assert thread_board.whitelist == [src_channel.id, allowed_thread.id]
+
+    saved = await cog.config.guild(guild).starboards()
+    assert set(saved.keys()) == {"thread_board", "text_board"}
+    assert "8 channels and roles" in ctx.sent_messages[-1]
+    assert "2 boards" in ctx.sent_messages[-1]
+
+
+async def test_thread_channel_commands_whitelist_nsfw_guard_and_format_starboard_pagination() -> None:
+    bot, guild, src_channel, star_channel, cog, entry = _make_setup(imgur_client_id=None)
+    star_thread = _FakeThreadChannel(id=300, name="starboard-thread", guild=guild)
+    guild.threads[300] = star_thread
+    ctx = _FakeContext(bot=bot, guild=guild, channel=src_channel, cog=cog)
+
+    setup_ann = cog.setup_starboard.clean_params["channel"].annotation
+    change_ann = cog.change_channel.clean_params["channel"].annotation
+    assert discord.Thread in get_args(setup_ann)
+    assert discord.Thread in get_args(change_ann)
+
+    # 1) setup_starboard checks send_messages_in_threads for Thread targets.
+    star_thread.send_messages = True
+    star_thread.send_messages_in_threads = False
+    await cog.setup_starboard.callback(cog, ctx, "threadboard", star_thread)
+    assert "threadboard" not in cog.starboards[guild.id]
+    assert star_thread.mention in ctx.sent_messages[-1]
+
+    star_thread.send_messages = False
+    star_thread.send_messages_in_threads = True
+    await cog.setup_starboard.callback(cog, ctx, "threadboard", star_thread)
+    assert "threadboard" in cog.starboards[guild.id]
+    assert cog.starboards[guild.id]["threadboard"].channel == star_thread.id
+
+    # 2) change_channel checks send_messages_in_threads for Thread targets.
+    star_thread.send_messages = True
+    star_thread.send_messages_in_threads = False
+    await cog.change_channel.callback(cog, ctx, entry, star_thread)
+    assert entry.channel == star_channel.id
+
+    star_thread.send_messages = False
+    star_thread.send_messages_in_threads = True
+    await cog.change_channel.callback(cog, ctx, entry, star_thread)
+    assert entry.channel == star_thread.id
+
+    # 3) whitelist_add handles NSFW TextChannel when star_channel is None or a Thread.
+    nsfw_src_1 = _FakeTextChannel(id=101, name="nsfw-1", guild=guild, nsfw=True)
+    nsfw_src_2 = _FakeTextChannel(id=102, name="nsfw-2", guild=guild, nsfw=True)
+    nsfw_src_3 = _FakeTextChannel(id=103, name="nsfw-3", guild=guild, nsfw=True)
+
+    entry.channel = 9999  # deleted / missing starboard channel
+    await cog.whitelist_add.callback(cog, ctx, entry, nsfw_src_1)
+    assert nsfw_src_1.id in entry.whitelist
+
+    entry.channel = star_thread.id
+    star_thread.nsfw = False
+    await cog.whitelist_add.callback(cog, ctx, entry, nsfw_src_2)
+    assert nsfw_src_2.id in entry.whitelist
+    assert "NSFW" in ctx.sent_messages[-1]
+
+    ctx.sent_messages.clear()
+    star_thread.nsfw = True
+    await cog.whitelist_add.callback(cog, ctx, entry, nsfw_src_3)
+    assert nsfw_src_3.id in entry.whitelist
+    assert all("NSFW" not in m for m in ctx.sent_messages)
+
+    # 4) format_starboard paginates > 2048-char text without duplicating msg.
+    entry.whitelist.clear()
+    many_channels: list[int] = []
+    for idx in range(250):
+        cid = 5000 + idx
+        guild.text_channels[cid] = _FakeChannel(id=cid, name=f"chan-{idx}", guild=guild)
+        many_channels.append(cid)
+    entry.blacklist = many_channels
+
+    embed = await cog.format_starboard(ctx, entry)
+    desc = embed.description or ""
+    assert 1024 < len(desc) <= 2048
+    assert desc.count(f"Name: **{entry.name}**") == 1
+    assert len(embed.fields) >= 1
+    assert all(len(f.value) <= 1024 for f in embed.fields)
+
+    combined = desc + "".join(f.value for f in embed.fields)
+    assert combined.count(f"Name: **{entry.name}**") == 1
+    for cid in many_channels:
+        assert f"<#{cid}>" in combined

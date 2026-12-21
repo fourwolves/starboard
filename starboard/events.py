@@ -71,7 +71,8 @@ class StarboardEvents:
 
     async def _save_starboards(self, guild: discord.Guild) -> None:
         async with self.config.guild(guild).starboards() as starboards:
-            for name, starboard in self.starboards[guild.id].items():
+            starboards.clear()
+            for name, starboard in self.starboards.get(guild.id, {}).items():
                 starboards[name] = await starboard.to_json()
 
     @commands.Cog.listener()
@@ -244,16 +245,13 @@ class StarboardEvents:
         """
         for guild_id, starboards in self.starboards.items():
             for starboard, entry in starboards.items():
-                for message_ids, message in entry.messages.items():
+                for message_ids, message in list(entry.messages.items()):
                     if message.author == user_id:
                         index_key = f"{message.new_channel}-{message.new_message}"
-                        try:
-                            del self.starboards[guild_id][starboard].messages[message_ids]
-                            del self.starboards[guild_id][starboard].starboarded_messages[
-                                index_key
-                            ]
-                        except Exception:
-                            pass
+                        self.starboards[guild_id][starboard].messages.pop(message_ids, None)
+                        self.starboards[guild_id][starboard].starboarded_messages.pop(
+                            index_key, None
+                        )
             async with self.config.guild_from_id(guild_id).starboards() as starboards:
                 for name, starboard in self.starboards[guild_id].items():
                     starboards[name] = await starboard.to_json()
